@@ -1,8 +1,4 @@
-/**
- * Evaluator: image navigation, send updates to client, end session
- */
-
-import React, { useEffect, useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -10,72 +6,70 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   ScrollView,
+  Alert,
+  AppState,
 } from 'react-native';
 import { SafeScreenView } from '../../components/SafeScreenView';
-import { useSession, useRealtime } from '../../context';
+import { useSession } from '../../context';
 import { ImageController } from '../../components/ImageController';
 import { PerformanceMetrics } from '../../components/PerformanceMetrics';
-import { IMAGE_DATASET, IMAGE_COUNT } from '../../constants/images';
 
 export function ImageControlScreen({ onEndSession }: { onEndSession: () => void }) {
   const {
-    currentImageIndex,
+    currentImageId,
     currentImageUrl,
-    setCurrentImageIndex,
-    setCurrentImageUrl,
-    sendImageUpdate,
-    endSession,
-    connectedClientName,
+    totalImages,
+    processedImages,
     isSessionActive,
+    isSessionPaused,
+    isClientConnected,
     metrics,
     getMetrics,
+    nextImage,
+    resumeSession,
+    endSession,
+    connectedClientId,
   } = useSession();
-  const { package: currentPackage } = useRealtime();
 
-  const image = IMAGE_DATASET[currentImageIndex];
-  const imageUrl = image?.url ?? currentImageUrl;
+  const [loading, setLoading] = useState(false);
+  const appState = useRef(AppState.currentState);
 
+  // Fast-path resume: when evaluator brings app to foreground after a pause
   useEffect(() => {
-    if (imageUrl && isSessionActive) {
-      sendImageUpdate(currentImageIndex, imageUrl, image?.signedUrl);
-    }
-  }, [currentImageIndex, imageUrl, image?.signedUrl, isSessionActive, sendImageUpdate]);
-
-  // WebRTC: data channel can open after a delay; re-send current image so client gets it
-  const retryCount = useRef(0);
-  useEffect(() => {
-    if (!isSessionActive || currentPackage !== 'webrtc' || !imageUrl) return;
-    const maxRetries = 2;
-    const delays = [1200, 2800];
-    const timeouts: ReturnType<typeof setTimeout>[] = [];
-    delays.forEach((delay, i) => {
-      const t = setTimeout(() => {
-        if (retryCount.current <= maxRetries) {
-          sendImageUpdate(currentImageIndex, imageUrl, image?.signedUrl);
-          retryCount.current += 1;
+    if (!isSessionActive && !isSessionPaused) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (appState.current.match(/inactive|background/) && next === 'active') {
+        if (isSessionPaused) {
+          resumeSession().catch(() => {});
         }
-      }, delay);
-      timeouts.push(t);
+      }
+      appState.current = next;
     });
-    return () => timeouts.forEach(clearTimeout);
-  }, [isSessionActive, currentPackage, imageUrl, currentImageIndex, sendImageUpdate]);
+    return () => sub.remove();
+  }, [isSessionActive, isSessionPaused, resumeSession]);
 
-  const goNext = useCallback(() => {
-    const next = Math.min(currentImageIndex + 1, IMAGE_COUNT - 1);
-    setCurrentImageIndex(next);
-    setCurrentImageUrl(IMAGE_DATASET[next]?.url ?? null);
-  }, [currentImageIndex, setCurrentImageIndex, setCurrentImageUrl]);
+  const handleNext = useCallback(async () => {
+    setLoading(true);
+    try {
+      await nextImage();
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Failed to advance image');
+    } finally {
+      setLoading(false);
+    }
+  }, [nextImage]);
 
-  const goPrev = useCallback(() => {
-    const prev = Math.max(currentImageIndex - 1, 0);
-    setCurrentImageIndex(prev);
-    setCurrentImageUrl(IMAGE_DATASET[prev]?.url ?? null);
-  }, [currentImageIndex, setCurrentImageIndex, setCurrentImageUrl]);
-
-  const handleEndSession = async () => {
-    await endSession();
-    onEndSession();
-  };
+  const handleEnd = useCallback(async () => {
+    setLoading(true);
+    try {
+      await endSession();
+      onEndSession();
+    } catch {
+      onEndSession();
+    } finally {
+      setLoading(false);
+    }
+  }, [endSession, onEndSession]);
 
   if (!isSessionActive) {
     return (
@@ -91,24 +85,34 @@ export function ImageControlScreen({ onEndSession }: { onEndSession: () => void 
   return (
     <SafeScreenView style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.badge} numberOfLines={1}>Connected to: {connectedClientName ?? 'Client'}</Text>
-        <TouchableOpacity style={styles.endButton} onPress={handleEndSession}>
+        <View style={styles.headerInfo}>
+          <View style={[styles.dot, isClientConnected && styles.dotOnline]} />
+          <Text style={styles.badge} numberOfLines={1}>
+            {connectedClientId ? `Patient: ${connectedClientId}` : 'Patient'}
+          </Text>
+        </View>
+        <TouchableOpacity style={styles.endButton} onPress={handleEnd} disabled={loading}>
           <Text style={styles.endButtonText}>End Session</Text>
         </TouchableOpacity>
       </View>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
+
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <ImageController
-          imageUrl={imageUrl}
-          imageIndex={currentImageIndex}
-          totalImages={IMAGE_COUNT}
-          onNext={goNext}
-          onPrev={goPrev}
+          imageUrl={currentImageUrl}
+          imageIndex={currentImageId != null ? currentImageId - 1 : 0}
+          totalImages={totalImages || 25}
+          onNext={handleNext}
+          onPrev={() => {}}
+          loading={loading}
         />
+
+        <View style={styles.progressRow}>
+          <Text style={styles.progressText}>
+            Image {currentImageId ?? '–'} / {totalImages || '–'}
+          </Text>
+          <Text style={styles.progressText}>Processed: {processedImages}</Text>
+        </View>
+
         <PerformanceMetrics metrics={metrics ?? getMetrics()} />
       </ScrollView>
     </SafeScreenView>
@@ -116,15 +120,9 @@ export function ImageControlScreen({ onEndSession }: { onEndSession: () => void 
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0f0f14',
-  },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
+  container: { flex: 1, backgroundColor: '#0f0f14' },
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  waiting: { color: '#888', marginTop: 16 },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -134,30 +132,19 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#222',
   },
-  badge: {
-    color: '#22c55e',
-    fontSize: 14,
-    flex: 1,
-    marginRight: 8,
-  },
-  endButton: {
+  headerInfo: { flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 8 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#444', marginRight: 8 },
+  dotOnline: { backgroundColor: '#22c55e' },
+  badge: { color: '#22c55e', fontSize: 14, flex: 1 },
+  endButton: { paddingHorizontal: 16, paddingVertical: 8, backgroundColor: '#dc2626', borderRadius: 8 },
+  endButtonText: { color: '#fff', fontWeight: '600' },
+  scroll: { flex: 1 },
+  scrollContent: { paddingBottom: 24 },
+  progressRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 8,
-    backgroundColor: '#dc2626',
-    borderRadius: 8,
   },
-  endButtonText: {
-    color: '#fff',
-    fontWeight: '600',
-  },
-  scroll: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingBottom: 24,
-  },
-  waiting: {
-    color: '#888',
-    marginTop: 16,
-  },
+  progressText: { color: '#666', fontSize: 12 },
 });

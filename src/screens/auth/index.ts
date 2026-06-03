@@ -1,5 +1,1 @@
-export {
-  LoginScreen,
-  EvaluatorLoginScreen,
-  ClientLoginScreen,
-} from './LoginScreen';
+export { LoginScreen, EvaluatorLoginScreen, PatientLoginScreen } from './LoginScreen';

@@ -1,78 +1,93 @@
-/**
- * Socket.io implementation of RealtimeService
- */
-
 import { io, Socket } from 'socket.io-client';
-import type { IRealtimeService } from './RealtimeService.interface';
-import {
-  createDefaultLatencyMetrics,
-  type LatencyMetrics,
-} from './RealtimeService.interface';
-import type { UserRole } from '../../types/realtime.types';
+import type { IRealtimeService, LatencyMetrics } from './RealtimeService.interface';
+import { createDefaultLatencyMetrics } from './RealtimeService.interface';
+import type { UserRole, NavigateSessionResponseDto } from '../../types/realtime.types';
 import { CONFIG } from '../../constants/config';
 
-type ImageUpdateCallback = (imageIndex: number, imageUrl: string, signedUrl?: string) => void;
-type SessionStartCallback = (evaluatorName: string) => void;
-type SessionEndCallback = () => void;
+type SessionEventCallback = (payload: NavigateSessionResponseDto) => void;
+type PresenceCallback = (clientId?: string) => void;
+type SessionPausedCallback = () => void;
 
 export class SocketIoRealtimeService implements IRealtimeService {
   private socket: Socket | null = null;
-  private userId: string = '';
   private role: UserRole | null = null;
-  private sessionId: string | null = null;
-  private clientId: string | null = null;
   private metrics = createDefaultLatencyMetrics();
-  private imageUpdateCallbacks: Set<ImageUpdateCallback> = new Set();
-  private sessionStartCallbacks: Set<SessionStartCallback> = new Set();
-  private sessionEndCallbacks: Set<SessionEndCallback> = new Set();
 
-  async connect(userId: string, role: UserRole): Promise<void> {
+  private sessionStartCallbacks: Set<SessionEventCallback> = new Set();
+  private sessionNextCallbacks: Set<SessionEventCallback> = new Set();
+  private sessionResumedCallbacks: Set<SessionEventCallback> = new Set();
+  private sessionEndCallbacks: Set<() => void> = new Set();
+  private sessionPausedCallbacks: Set<SessionPausedCallback> = new Set();
+  private clientConnectedCallbacks: Set<PresenceCallback> = new Set();
+  private clientDisconnectedCallbacks: Set<PresenceCallback> = new Set();
+  private reconnectedCallbacks: Set<() => void> = new Set();
+
+  async connect(token: string, role: UserRole): Promise<void> {
     if (this.socket?.connected) await this.disconnect();
-    this.userId = userId;
     this.role = role;
+
     return new Promise((resolve, reject) => {
       this.socket = io(CONFIG.SOCKET_IO_URL, {
+        path: CONFIG.SOCKET_IO_PATH,
         transports: ['websocket'],
+        auth: { token },
         reconnection: true,
-        reconnectionAttempts: 10,
+        reconnectionAttempts: 20,
         reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000,
       });
+
+      let isFirstConnect = true;
+
       this.socket.on('connect', () => {
-        this.socket?.emit('register', { userId, role, package: 'socketio' });
+        console.log('[Socket] connected id=', this.socket?.id, isFirstConnect ? '(initial)' : '(reconnect)');
+        if (!isFirstConnect) {
+          // Reconnect after background/network loss — notify evaluator to resume session
+          this.metrics.reconnectionAttempts++;
+          this.reconnectedCallbacks.forEach((cb) => cb());
+        }
+        isFirstConnect = false;
         resolve();
       });
-      this.socket.on('connect_error', (err) => reject(err));
-      this.socket.on('image_update', (payload: { imageIndex: number; imageUrl: string; signedUrl?: string; sentAt?: number }) => {
-        const receivedAt = Date.now();
-        const latency = payload.sentAt ? receivedAt - payload.sentAt : 0;
-        this.recordLatency(latency);
-        this.metrics.successfulMessages++;
-        this.imageUpdateCallbacks.forEach((cb) => cb(payload.imageIndex, payload.imageUrl, payload.signedUrl));
-        // Client sends ack so evaluator can record latency for the performance panel
-        if (payload.sentAt != null) {
-          this.socket?.emit('image_ack', { sentAt: payload.sentAt, receivedAt });
-        }
+
+      this.socket.on('connect_error', (err) => {
+        console.error('[Socket] connect_error', err.message);
+        // Only reject on the very first connection attempt
+        if (isFirstConnect) reject(err);
       });
-      this.socket.on('image_ack', (payload: { sentAt?: number; receivedAt?: number }) => {
-        if (this.role === 'evaluator' && payload.sentAt != null && payload.receivedAt != null) {
-          this.recordLatency(payload.receivedAt - payload.sentAt);
-        }
+
+      // Patient events
+      this.socket.on('session:started', (payload: NavigateSessionResponseDto) => {
+        this.sessionStartCallbacks.forEach((cb) => cb(payload));
       });
-      this.socket.on('session_started', (payload: { evaluatorName?: string; evaluatorId?: string; sessionId?: string } = {}) => {
-        if (payload.evaluatorName !== undefined || payload.evaluatorId !== undefined) {
-          this.sessionStartCallbacks.forEach((cb) =>
-            cb(payload.evaluatorName ?? 'Evaluator', payload.evaluatorId, payload.sessionId)
-          );
-        }
+
+      this.socket.on('session:next-image', (payload: NavigateSessionResponseDto) => {
+        this.sessionNextCallbacks.forEach((cb) => cb(payload));
       });
-      this.socket.on('session_ended', () => {
-        this.sessionId = null;
-        this.clientId = null;
+
+      this.socket.on('session:resumed', (payload: NavigateSessionResponseDto) => {
+        this.sessionResumedCallbacks.forEach((cb) => cb(payload));
+      });
+
+      this.socket.on('session:ended', (_payload: NavigateSessionResponseDto) => {
         this.sessionEndCallbacks.forEach((cb) => cb());
       });
-      this.socket.on('reconnect', () => {
-        this.metrics.reconnectionAttempts++;
-        if (this.userId && this.role) this.socket?.emit('register', { userId: this.userId, role: this.role, package: 'socketio' });
+
+      this.socket.on('SESSION_PAUSED', (_payload: any) => {
+        this.sessionPausedCallbacks.forEach((cb) => cb());
+      });
+
+      // Evaluator presence events
+      this.socket.on('presence:client-connected', (payload: any) => {
+        this.clientConnectedCallbacks.forEach((cb) => cb(payload?.clientId));
+      });
+
+      this.socket.on('presence:client-disconnected', (payload: any) => {
+        this.clientDisconnectedCallbacks.forEach((cb) => cb(payload?.clientId));
+      });
+
+      this.socket.on('disconnect', (reason) => {
+        console.log('[Socket] disconnected', reason);
       });
     });
   }
@@ -83,78 +98,72 @@ export class SocketIoRealtimeService implements IRealtimeService {
       this.socket.disconnect();
       this.socket = null;
     }
-    this.sessionId = null;
-    this.clientId = null;
-    this.imageUpdateCallbacks.clear();
-    this.sessionStartCallbacks.clear();
-    this.sessionEndCallbacks.clear();
+    this.clearAllCallbacks();
   }
 
-  async startSession(clientId: string): Promise<void> {
-    if (this.role !== 'evaluator') return;
-    this.clientId = clientId;
-    // If not connected, resolve anyway so UI shows session screen (user can retry or see connection issue)
-    if (!this.socket?.connected) {
-      return;
+  notifyEvaluatorBackgrounded(sessionId: string | null): void {
+    if (this.socket?.connected && sessionId) {
+      this.socket.emit('EVALUATOR_BACKGROUNDED', { sessionId });
     }
-    return new Promise((resolve) => {
-      const timeoutMs = 8000;
-      const timeoutId = setTimeout(() => {
-        this.socket?.off('session_started', onStarted);
-        resolve();
-      }, timeoutMs);
-      const onStarted = (payload: { sessionId?: string }) => {
-        clearTimeout(timeoutId);
-        this.sessionId = payload?.sessionId || null;
-        this.socket?.off('session_started', onStarted);
-        resolve();
-      };
-      this.socket?.on('session_started', onStarted);
-      this.socket?.emit('start_session', { clientId });
-    });
   }
 
-  async sendImageUpdate(imageIndex: number, imageUrl: string, signedUrl?: string): Promise<void> {
-    if (!this.socket?.connected || this.role !== 'evaluator') {
-      this.metrics.failedMessages++;
-      return;
+  sendHeartbeat(): void {
+    if (this.socket?.connected) {
+      this.socket.emit('presence:heartbeat');
     }
-    const sentAt = Date.now();
-    this.socket.emit('image_update', { imageIndex, imageUrl, signedUrl: signedUrl ?? undefined, sentAt });
-    this.metrics.successfulMessages++;
   }
 
-  async endSession(): Promise<void> {
-    if (this.socket?.connected && this.role === 'evaluator') {
-      this.socket.emit('end_session');
-    }
-    this.sessionId = null;
-    this.clientId = null;
-  }
-
-  onImageUpdate(callback: ImageUpdateCallback): void {
-    this.imageUpdateCallbacks.add(callback);
-  }
-
-  onSessionStart(callback: SessionStartCallback): void {
+  // Patient callback registration
+  onSessionStart(callback: SessionEventCallback): void {
     this.sessionStartCallbacks.add(callback);
   }
 
-  onSessionEnd(callback: SessionEndCallback): void {
+  onSessionNext(callback: SessionEventCallback): void {
+    this.sessionNextCallbacks.add(callback);
+  }
+
+  onSessionResumed(callback: SessionEventCallback): void {
+    this.sessionResumedCallbacks.add(callback);
+  }
+
+  onSessionEnd(callback: () => void): void {
     this.sessionEndCallbacks.add(callback);
+  }
+
+  onSessionPaused(callback: SessionPausedCallback): void {
+    this.sessionPausedCallbacks.add(callback);
+  }
+
+  // Evaluator presence callbacks
+  onClientConnected(callback: PresenceCallback): void {
+    this.clientConnectedCallbacks.add(callback);
+  }
+
+  onClientDisconnected(callback: PresenceCallback): void {
+    this.clientDisconnectedCallbacks.add(callback);
+  }
+
+  onReconnected(callback: () => void): void {
+    this.reconnectedCallbacks.add(callback);
   }
 
   getLatencyMetrics(): LatencyMetrics {
     return { ...this.metrics };
   }
 
-  private recordLatency(ms: number): void {
-    this.metrics.lastLatencyMs = ms;
-    this.metrics.sampleCount++;
-    const sum = this.metrics.avgLatencyMs * (this.metrics.sampleCount - 1) + ms;
-    this.metrics.avgLatencyMs = sum / this.metrics.sampleCount;
-    this.metrics.minLatencyMs = Math.min(this.metrics.minLatencyMs, ms);
-    this.metrics.maxLatencyMs = Math.max(this.metrics.maxLatencyMs, ms);
+  isConnected(): boolean {
+    return this.socket?.connected ?? false;
+  }
+
+  private clearAllCallbacks(): void {
+    this.sessionStartCallbacks.clear();
+    this.sessionNextCallbacks.clear();
+    this.sessionResumedCallbacks.clear();
+    this.sessionEndCallbacks.clear();
+    this.sessionPausedCallbacks.clear();
+    this.clientConnectedCallbacks.clear();
+    this.clientDisconnectedCallbacks.clear();
+    this.reconnectedCallbacks.clear();
   }
 }
 

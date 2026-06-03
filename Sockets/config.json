@@ -1,0 +1,9 @@
+{
+  "baseUrl": "https://api.qa.ted-2.com/api/v1",
+  "wsUrl": "https://api.qa.ted-2.com/ws/session",
+  "evaluatorEmail": "shumailazulfiqar+emily@folio3.com",
+  "evaluatorPassword": "Click@123",
+  "patientClientId": "EVAL-31968",
+  "patientClientPassword": "D8%Y33X&i;FO",
+  "imageIds": [1, 2]
+}

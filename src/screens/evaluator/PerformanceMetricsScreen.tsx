@@ -6,15 +6,13 @@ import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Share } from 'react-native';
 import { SafeScreenView } from '../../components/SafeScreenView';
 import { useSession } from '../../context';
-import { useRealtime } from '../../context';
 import { PerformanceMetrics } from '../../components/PerformanceMetrics';
 import { exportMetricsAsJson, exportMetricsAsCsv } from '../../utils/metricsExport';
 
 export function PerformanceMetricsScreen({ onDone }: { onDone: () => void }) {
   const { metrics, getMetrics } = useSession();
-  const { package: pkg } = useRealtime();
   const m = metrics ?? getMetrics();
-  const packageName = pkg === 'socketio' ? 'Socket.io' : pkg === 'mqtt' ? 'MQTT' : 'WebRTC';
+  const packageName = 'Socket.io';
 
   const handleExport = async (format: 'json' | 'csv') => {
     const data = format === 'json' ? exportMetricsAsJson(m, packageName) : exportMetricsAsCsv(m, packageName);

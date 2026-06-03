@@ -1,10 +1,3 @@
-/**
- * Client: full-screen image viewer, receives updates in real time.
- * When first image is shown, audio recording starts. When next image arrives (evaluator pressed Next),
- * current recording + current image ref (signedUrl) are sent to server, then next recording starts.
- * WebRTC P2P remains intact: image + signedUrl over data channel; only segment upload goes to server.
- */
-
 import React, { useEffect, useState, useRef } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,78 +6,103 @@ import { useRealtime, useAuth } from '../../context';
 import { ImageViewer } from '../../components/ImageViewer';
 import { getRecordingAdapter } from '../../services/audio/RecordingAdapter';
 import { submitSegment } from '../../services/session/SegmentService';
+import type { NavigateSessionResponseDto } from '../../types/realtime.types';
 
 export function ImageViewerScreen({
-  evaluatorName,
-  evaluatorId,
-  sessionId,
+  sessionUuid,
+  initialPayload,
   onSessionEnd,
+  onSessionPaused,
   onLogout,
 }: {
-  evaluatorName: string | null;
-  evaluatorId?: string | null;
-  sessionId?: string | null;
+  sessionUuid: string | null;
+  initialPayload: NavigateSessionResponseDto | null;
   onSessionEnd: () => void;
+  onSessionPaused: () => void;
   onLogout?: () => void;
 }) {
   const { service } = useRealtime();
   const { user } = useAuth();
-  const [imageIndex, setImageIndex] = useState(0);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [signedUrl, setSignedUrl] = useState<string | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
+  const [currentPayload, setCurrentPayload] = useState<NavigateSessionResponseDto | null>(initialPayload);
+  const [loading, setLoading] = useState(!initialPayload?.currentImageId);
   const [segmentsSent, setSegmentsSent] = useState(0);
-  const [lastSegmentStatus, setLastSegmentStatus] = useState<string>('');
-  const previousRef = useRef<{ imageIndex: number; signedUrl: string | undefined } | null>(null);
+  const [lastSegmentStatus, setLastSegmentStatus] = useState('');
+
+  const previousRef = useRef<{ imageId: number; uploadSignedUrl: string | null; audioKey: string | null } | null>(null);
   const recordingStartedRef = useRef(false);
-  const sentImageIndicesRef = useRef<Set<number>>(new Set());
+  const sentImageIdsRef = useRef<Set<number>>(new Set());
+
+  // Start recording for the first image delivered via session:started
+  useEffect(() => {
+    if (!initialPayload?.currentImageId) return;
+    const recorder = getRecordingAdapter();
+    previousRef.current = {
+      imageId: initialPayload.currentImageId,
+      uploadSignedUrl: initialPayload.uploadSignedUrl,
+      audioKey: initialPayload.audioKey,
+    };
+    recordingStartedRef.current = true;
+    recorder.startRecording().catch(() => {});
+  }, []); // intentionally runs once on mount
 
   useEffect(() => {
     const recorder = getRecordingAdapter();
 
-    const onUpdate = async (index: number, url: string, signedUrlForImage?: string) => {
+    const handleImageEvent = async (payload: NavigateSessionResponseDto) => {
       const prev = previousRef.current;
-      const isNewImage = prev === null || prev.imageIndex !== index;
-      if (prev !== null && recordingStartedRef.current && prev.imageIndex !== index) {
+      const newImageId = payload.currentImageId;
+      const isNewImage = newImageId != null && (prev === null || prev.imageId !== newImageId);
+
+      // Submit segment for previous image when advancing
+      if (prev !== null && recordingStartedRef.current && isNewImage) {
         const audioBase64 = await recorder.stopRecording().catch(() => null);
         submitSegment({
-          sessionId: sessionId ?? undefined,
-          evaluatorId: evaluatorId ?? undefined,
+          sessionId: sessionUuid ?? undefined,
+          evaluatorId: undefined,
           clientId: user?.id ?? undefined,
-          imageIndex: prev.imageIndex,
-          signedUrl: prev.signedUrl ?? null,
+          imageIndex: prev.imageId - 1,
+          signedUrl: prev.uploadSignedUrl ?? null,
           audioBase64,
         })
           .then(() => {
-            sentImageIndicesRef.current.add(prev.imageIndex);
+            if (prev.imageId != null) sentImageIdsRef.current.add(prev.imageId);
             setSegmentsSent((n) => n + 1);
-            setLastSegmentStatus(`Segment sent: image ${prev.imageIndex} (signedUrl + audio)`);
+            setLastSegmentStatus(`Segment sent: image ${prev.imageId}`);
           })
           .catch((e) => setLastSegmentStatus(`Segment failed: ${e.message}`));
       }
+
       if (isNewImage) {
         recordingStartedRef.current = true;
         await recorder.startRecording();
       }
-      previousRef.current = { imageIndex: index, signedUrl: signedUrlForImage };
-      setImageIndex(index);
-      setImageUrl(url);
-      setSignedUrl(signedUrlForImage);
+
+      if (newImageId != null) {
+        previousRef.current = {
+          imageId: newImageId,
+          uploadSignedUrl: payload.uploadSignedUrl,
+          audioKey: payload.audioKey,
+        };
+      }
+
+      setCurrentPayload(payload);
       setLoading(false);
-      if (prev === null) setLastSegmentStatus('Recording started for image ' + index);
+      if (prev === null && newImageId != null) {
+        setLastSegmentStatus(`Recording started for image ${newImageId}`);
+      }
     };
 
-    const onEnd = async () => {
+    const handleEnd = async () => {
       const prev = previousRef.current;
-      const alreadySent = prev !== null && sentImageIndicesRef.current.has(prev.imageIndex);
-      if (prev !== null && recordingStartedRef.current && !alreadySent) {
-        const audioBase64 = await getRecordingAdapter().stopRecording().catch(() => null);
+      const alreadySent = prev != null && sentImageIdsRef.current.has(prev.imageId);
+      if (prev != null && recordingStartedRef.current && !alreadySent) {
+        const audioBase64 = await recorder.stopRecording().catch(() => null);
         submitSegment({
-          sessionId: sessionId ?? undefined,
-          evaluatorId: evaluatorId ?? undefined,
+          sessionId: sessionUuid ?? undefined,
+          evaluatorId: undefined,
           clientId: user?.id ?? undefined,
-          imageIndex: prev.imageIndex,
-          signedUrl: prev.signedUrl ?? null,
+          imageIndex: prev.imageId - 1,
+          signedUrl: prev.uploadSignedUrl ?? null,
           audioBase64,
         })
           .then(() => setSegmentsSent((n) => n + 1))
@@ -92,25 +110,42 @@ export function ImageViewerScreen({
       }
       previousRef.current = null;
       recordingStartedRef.current = false;
-      sentImageIndicesRef.current.clear();
+      sentImageIdsRef.current.clear();
       onSessionEnd();
     };
 
-    service.onImageUpdate(onUpdate);
-    service.onSessionEnd(onEnd);
-    return () => {
-      service.onImageUpdate(() => {});
-      service.onSessionEnd(() => {});
+    const handlePaused = async () => {
+      const prev = previousRef.current;
+      if (prev != null && recordingStartedRef.current) {
+        await recorder.stopRecording().catch(() => {});
+      }
+      recordingStartedRef.current = false;
+      onSessionPaused();
     };
-  }, [service, onSessionEnd, evaluatorId, sessionId, user?.id]);
+
+    service.onSessionNext(handleImageEvent);
+    service.onSessionResumed(handleImageEvent);
+    service.onSessionEnd(handleEnd);
+    service.onSessionPaused(handlePaused);
+
+    return () => {
+      service.onSessionNext(() => {});
+      service.onSessionResumed(() => {});
+      service.onSessionEnd(() => {});
+      service.onSessionPaused(() => {});
+    };
+  }, [service, onSessionEnd, onSessionPaused, sessionUuid, user?.id]);
 
   const insets = useSafeAreaInsets();
+  const imageUrl = currentPayload?.imageUrl ?? null;
+  const imageId = currentPayload?.currentImageId ?? null;
+
   return (
     <SafeScreenView style={styles.container} edges={['left', 'right', 'bottom']} backgroundColor="#000">
       <View style={[styles.badgeRow, { top: insets.top + 8 }]}>
         <View style={styles.badge}>
           <Text style={styles.badgeText} numberOfLines={1}>
-            Connected to: {evaluatorName ?? 'Evaluator'}
+            Session active
           </Text>
         </View>
         {onLogout ? (
@@ -119,16 +154,17 @@ export function ImageViewerScreen({
           </TouchableOpacity>
         ) : null}
       </View>
-      {loading && !imageUrl ? (
+
+      {loading || !imageUrl ? (
         <View style={styles.centered}>
           <ActivityIndicator size="large" color="#3b82f6" />
-          <Text style={styles.waiting}>Waiting for images...</Text>
+          <Text style={styles.waiting}>Waiting for first image...</Text>
         </View>
       ) : (
         <>
-          <ImageViewer imageUrl={imageUrl} imageIndex={imageIndex} />
+          <ImageViewer imageUrl={imageUrl} imageIndex={imageId != null ? imageId - 1 : 0} />
           <View style={[styles.outputBar, { paddingBottom: 10 + insets.bottom }]}>
-            <Text style={styles.outputText}>Image {imageIndex + 1} • Recording</Text>
+            <Text style={styles.outputText}>Image {imageId} • Recording</Text>
             <Text style={styles.outputText}>Segments sent: {segmentsSent}</Text>
             {lastSegmentStatus ? (
               <Text style={styles.outputStatus} numberOfLines={1}>{lastSegmentStatus}</Text>
@@ -141,10 +177,7 @@ export function ImageViewerScreen({
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#000',
-  },
+  container: { flex: 1, backgroundColor: '#000' },
   badgeRow: {
     position: 'absolute',
     left: 16,
@@ -163,27 +196,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginRight: 8,
   },
-  badgeText: {
-    color: '#22c55e',
-    fontSize: 14,
-  },
-  logoutButton: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-  },
-  logoutText: {
-    color: '#93c5fd',
-    fontSize: 14,
-  },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  waiting: {
-    color: '#888',
-    marginTop: 16,
-  },
+  badgeText: { color: '#22c55e', fontSize: 14 },
+  logoutButton: { paddingVertical: 8, paddingHorizontal: 12 },
+  logoutText: { color: '#93c5fd', fontSize: 14 },
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  waiting: { color: '#888', marginTop: 16 },
   outputBar: {
     position: 'absolute',
     bottom: 0,
@@ -195,13 +212,6 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#333',
   },
-  outputText: {
-    color: '#a5b4fc',
-    fontSize: 12,
-  },
-  outputStatus: {
-    color: '#22c55e',
-    fontSize: 11,
-    marginTop: 4,
-  },
+  outputText: { color: '#a5b4fc', fontSize: 12 },
+  outputStatus: { color: '#22c55e', fontSize: 11, marginTop: 4 },
 });

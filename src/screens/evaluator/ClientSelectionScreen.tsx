@@ -1,47 +1,35 @@
 /**
- * Evaluator: list of online clients, select one to start session
+ * Evaluator: wait for patient to connect via presence events, then start session.
  */
 
-import React, { useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TouchableOpacity,
-  RefreshControl,
-} from 'react-native';
+import React from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { SafeScreenView } from '../../components/SafeScreenView';
-import { useSession, useRealtime } from '../../context';
-
-const PROTOCOL_LABEL: Record<string, string> = {
-  socketio: 'Socket.IO',
-  webrtc: 'WebRTC',
-  mqtt: 'MQTT',
-};
+import { useSession } from '../../context';
 
 export function ClientSelectionScreen({
-  onSelectClient,
+  onStartSession,
   onBack,
 }: {
-  onSelectClient: (clientId: string) => void;
+  onStartSession: () => void;
   onBack: () => void;
 }) {
-  const { clients, refreshClients } = useSession();
-  const { package: currentPackage } = useRealtime();
-  const [refreshing, setRefreshing] = React.useState(false);
+  const { isClientConnected, connectedClientId, startSession } = useSession();
+  const [starting, setStarting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
-  useEffect(() => {
-    refreshClients();
-  }, [refreshClients]);
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await refreshClients();
-    setRefreshing(false);
+  const handleStart = async () => {
+    setStarting(true);
+    setError(null);
+    try {
+      await startSession();
+      onStartSession();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to start session');
+    } finally {
+      setStarting(false);
+    }
   };
-
-  const protocolLabel = PROTOCOL_LABEL[currentPackage] ?? currentPackage;
 
   return (
     <SafeScreenView style={styles.container}>
@@ -49,41 +37,49 @@ export function ClientSelectionScreen({
         <TouchableOpacity onPress={onBack}>
           <Text style={styles.backText}>← Logout</Text>
         </TouchableOpacity>
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>Select Client</Text>
-          <Text style={styles.protocolLabel}>({protocolLabel} only)</Text>
-        </View>
+        <Text style={styles.title}>Session Setup</Text>
       </View>
-      <FlatList
-        data={clients}
-        keyExtractor={(item) => item.id}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3b82f6" />
-        }
-        ListEmptyComponent={
-          <Text style={styles.empty}>No clients online. Ask a client to log in first.</Text>
-        }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={styles.row}
-            onPress={() => onSelectClient(item.id)}
-            activeOpacity={0.7}
-          >
-            <View style={[styles.dot, item.online && styles.dotOnline]} />
-            <Text style={styles.name}>{item.name}</Text>
-            <Text style={styles.id}>{item.id}</Text>
-          </TouchableOpacity>
+
+      <View style={styles.body}>
+        {isClientConnected ? (
+          <>
+            <View style={styles.connectedBadge}>
+              <View style={styles.dot} />
+              <Text style={styles.connectedText}>
+                Patient connected{connectedClientId ? `: ${connectedClientId}` : ''}
+              </Text>
+            </View>
+            <Text style={styles.hint}>Ready to start the session</Text>
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <TouchableOpacity
+              style={[styles.startButton, starting && styles.startButtonDisabled]}
+              onPress={handleStart}
+              disabled={starting}
+              activeOpacity={0.8}
+            >
+              {starting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.startButtonText}>Start Session</Text>
+              )}
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <ActivityIndicator size="large" color="#3b82f6" />
+            <Text style={styles.waitingTitle}>Waiting for patient</Text>
+            <Text style={styles.waitingSubtitle}>
+              Ask the patient to log in and connect. The session button will appear when they're ready.
+            </Text>
+          </>
         )}
-      />
+      </View>
     </SafeScreenView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0f0f14',
-  },
+  container: { flex: 1, backgroundColor: '#0f0f14' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -91,54 +87,26 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#222',
+    gap: 16,
   },
-  backText: {
-    color: '#3b82f6',
-    fontSize: 16,
-    marginRight: 16,
-  },
-  titleRow: {
-    flex: 1,
-  },
-  title: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '600',
-  },
-  protocolLabel: {
-    color: '#888',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  row: {
-    flexDirection: 'row',
+  backText: { color: '#3b82f6', fontSize: 16 },
+  title: { color: '#fff', fontSize: 20, fontWeight: '600' },
+  body: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
+  connectedBadge: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#22c55e', marginRight: 8 },
+  connectedText: { color: '#22c55e', fontSize: 16, fontWeight: '600' },
+  hint: { color: '#888', fontSize: 14, marginBottom: 24 },
+  error: { color: '#ef4444', marginBottom: 12, textAlign: 'center' },
+  waitingTitle: { color: '#fff', fontSize: 20, fontWeight: '600', marginTop: 24 },
+  waitingSubtitle: { color: '#888', fontSize: 14, textAlign: 'center', marginTop: 8 },
+  startButton: {
+    backgroundColor: '#3b82f6',
+    paddingHorizontal: 40,
+    paddingVertical: 16,
+    borderRadius: 12,
     alignItems: 'center',
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#222',
+    minWidth: 200,
   },
-  dot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#444',
-    marginRight: 12,
-  },
-  dotOnline: {
-    backgroundColor: '#22c55e',
-  },
-  name: {
-    color: '#fff',
-    fontSize: 16,
-    flex: 1,
-  },
-  id: {
-    color: '#666',
-    fontSize: 14,
-  },
-  empty: {
-    color: '#666',
-    textAlign: 'center',
-    padding: 32,
-  },
+  startButtonDisabled: { opacity: 0.6 },
+  startButtonText: { color: '#fff', fontSize: 18, fontWeight: '600' },
 });

@@ -1,88 +1,68 @@
-/**
- * Client flow: package selector -> waiting for session -> image viewer
- */
-
 import React, { useEffect } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { PackageSelectorScreen } from '../screens/evaluator/PackageSelectorScreen';
 import { WaitingScreen } from '../screens/client/WaitingScreen';
 import { ImageViewerScreen } from '../screens/client/ImageViewerScreen';
 import { useRealtime, useAuth } from '../context';
-import * as AuthService from '../services/auth/AuthService';
+import type { NavigateSessionResponseDto } from '../types/realtime.types';
 
 export type ClientStackParamList = {
-  PackageSelector: undefined;
   Waiting: undefined;
-  ImageViewer: { evaluatorName: string; evaluatorId?: string; sessionId?: string };
+  ImageViewer: {
+    sessionUuid: string | null;
+    initialPayload: NavigateSessionResponseDto;
+  };
 };
 
 const Stack = createNativeStackNavigator<ClientStackParamList>();
 
-export function ClientStack({ connected }: { connected: boolean }) {
+export function ClientStack() {
   return (
     <Stack.Navigator
-      screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#0f0f14' } }}
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: '#0f0f14' },
+      }}
     >
-      <Stack.Screen name="PackageSelector" component={ClientPackageSelectorWrapper} />
       <Stack.Screen name="Waiting" component={WaitingWrapper} />
       <Stack.Screen name="ImageViewer" component={ImageViewerWrapper} />
     </Stack.Navigator>
   );
 }
 
-function ClientPackageSelectorWrapper({ navigation }: any) {
-  const { logout } = useAuth();
-  return (
-    <PackageSelectorScreen
-      onBack={logout}
-      onContinue={() => navigation.navigate('Waiting')}
-    />
-  );
-}
-
 function WaitingWrapper({ navigation }: any) {
-  const { service, package: pkg } = useRealtime();
-  const { user, logout } = useAuth();
+  const { service } = useRealtime();
+  const { logout } = useAuth();
 
   useEffect(() => {
-    const onStart = (evaluatorName: string, evaluatorId?: string, sessionId?: string) => {
-      navigation.navigate('ImageViewer', { evaluatorName, evaluatorId, sessionId });
+    const goToViewer = (payload: NavigateSessionResponseDto) => {
+      navigation.navigate('ImageViewer', {
+        sessionUuid: payload.sessionUuid ?? null,
+        initialPayload: payload,
+      });
     };
-    service.onSessionStart(onStart);
+    service.onSessionStart(goToViewer);
+    service.onSessionResumed(goToViewer);
     return () => {
       service.onSessionStart(() => {});
+      service.onSessionResumed(() => {});
     };
   }, [service, navigation]);
-
-  // MQTT clients don't use Socket.io; report presence via HTTP so evaluator sees them
-  useEffect(() => {
-    if (user?.role !== 'client' || pkg !== 'mqtt') return;
-    const send = () => AuthService.reportPresence(user!.id, 'mqtt').catch(() => {});
-    send();
-    const interval = setInterval(send, 10000);
-    return () => clearInterval(interval);
-  }, [user?.id, user?.role, pkg]);
 
   return <WaitingScreen onLogout={logout} />;
 }
 
 function ImageViewerWrapper({ navigation, route }: any) {
-  const evaluatorName = route.params?.evaluatorName ?? null;
-  const evaluatorId = route.params?.evaluatorId ?? null;
-  const sessionId = route.params?.sessionId ?? null;
-  const { service } = useRealtime();
+  const sessionUuid: string | null = route.params?.sessionUuid ?? null;
+  const initialPayload: NavigateSessionResponseDto | null =
+    route.params?.initialPayload ?? null;
   const { logout } = useAuth();
-  useEffect(() => {
-    const onEnd = () => navigation.navigate('Waiting');
-    service.onSessionEnd(onEnd);
-    return () => service.onSessionEnd(() => {});
-  }, [service, navigation]);
+
   return (
     <ImageViewerScreen
-      evaluatorName={evaluatorName}
-      evaluatorId={evaluatorId}
-      sessionId={sessionId}
+      sessionUuid={sessionUuid}
+      initialPayload={initialPayload}
       onSessionEnd={() => navigation.navigate('Waiting')}
+      onSessionPaused={() => navigation.navigate('Waiting')}
       onLogout={logout}
     />
   );

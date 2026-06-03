@@ -1,153 +1,183 @@
-/**
- * Session context - current image index, client list, session state, metrics
- */
-
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { LatencyMetrics } from '../types/realtime.types';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { LatencyMetrics, NavigateSessionResponseDto } from '../types/realtime.types';
 import { useAuth } from './AuthContext';
 import { useRealtime } from './RealtimeContext';
 import * as AuthService from '../services/auth/AuthService';
 
-export interface ClientItem {
-  id: string;
-  name: string;
-  online: boolean;
-}
-
 interface SessionState {
-  currentImageIndex: number;
+  sessionId: string | null;
+  currentImageId: number | null;
   currentImageUrl: string | null;
-  connectedClientId: string | null;
-  connectedClientName: string | null;
-  clients: ClientItem[];
-  metrics: LatencyMetrics | null;
+  uploadSignedUrl: string | null;
+  audioKey: string | null;
+  imageDetails: NavigateSessionResponseDto['imageDetails'];
+  totalImages: number;
+  processedImages: number;
   isSessionActive: boolean;
+  isSessionPaused: boolean;
+  isClientConnected: boolean;
+  connectedClientId: string | null;
+  metrics: LatencyMetrics | null;
 }
 
 interface SessionContextValue extends SessionState {
-  setCurrentImageIndex: (index: number) => void;
-  setCurrentImageUrl: (url: string | null) => void;
-  refreshClients: () => Promise<void>;
-  startSession: (clientId: string) => Promise<void>;
+  startSession: () => Promise<void>;
+  nextImage: () => Promise<void>;
+  resumeSession: () => Promise<void>;
   endSession: () => Promise<void>;
-  sendImageUpdate: (imageIndex: number, imageUrl: string, signedUrl?: string) => Promise<void>;
   getMetrics: () => LatencyMetrics;
+  // Patient-side: called by navigation after receiving session events
+  onSessionEvent: (payload: NavigateSessionResponseDto) => void;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
-  const { service, package: currentPackage } = useRealtime();
-  const [currentImageIndex, setCurrentImageIndexState] = useState(0);
-  const [currentImageUrl, setCurrentImageUrlState] = useState<string | null>(null);
-  const [connectedClientId, setConnectedClientId] = useState<string | null>(null);
-  const [connectedClientName, setConnectedClientName] = useState<string | null>(null);
-  const [clients, setClients] = useState<ClientItem[]>([]);
-  const [metrics, setMetrics] = useState<LatencyMetrics | null>(null);
+  const { user, token } = useAuth();
+  const { service } = useRealtime();
+
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [currentImageId, setCurrentImageId] = useState<number | null>(null);
+  const [currentImageUrl, setCurrentImageUrl] = useState<string | null>(null);
+  const [uploadSignedUrl, setUploadSignedUrl] = useState<string | null>(null);
+  const [audioKey, setAudioKey] = useState<string | null>(null);
+  const [imageDetails, setImageDetails] = useState<NavigateSessionResponseDto['imageDetails']>(null);
+  const [totalImages, setTotalImages] = useState(0);
+  const [processedImages, setProcessedImages] = useState(0);
   const [isSessionActive, setIsSessionActive] = useState(false);
+  const [isSessionPaused, setIsSessionPaused] = useState(false);
+  const [isClientConnected, setIsClientConnected] = useState(false);
+  const [connectedClientId, setConnectedClientId] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<LatencyMetrics | null>(null);
 
-  const setCurrentImageIndex = useCallback((index: number) => {
-    setCurrentImageIndexState(index);
-  }, []);
+  const sessionIdRef = useRef<string | null>(null);
 
-  const setCurrentImageUrl = useCallback((url: string | null) => {
-    setCurrentImageUrlState(url);
-  }, []);
-
-  const refreshClients = useCallback(async () => {
-    if (user?.role !== 'evaluator') return;
-    try {
-      const list = await AuthService.fetchClients(currentPackage);
-      setClients(list);
-    } catch {
-      setClients([]);
+  const applyPayload = useCallback((payload: NavigateSessionResponseDto) => {
+    const sid = payload.sessionUuid || null;
+    if (sid) {
+      setSessionId(sid);
+      sessionIdRef.current = sid;
     }
-  }, [user?.role, currentPackage]);
+    setCurrentImageId(payload.currentImageId);
+    setCurrentImageUrl(payload.imageUrl ?? null);
+    setUploadSignedUrl(payload.uploadSignedUrl);
+    setAudioKey(payload.audioKey);
+    setImageDetails(payload.imageDetails);
+    setTotalImages(payload.totalImages);
+    setProcessedImages(payload.processedImages);
+  }, []);
 
-  const startSession = useCallback(
-    async (clientId: string) => {
-      if (user?.role !== 'evaluator') return;
-      try {
-        await service.startSession(clientId);
-      } finally {
-        const client = clients.find((c) => c.id === clientId);
-        setConnectedClientId(clientId);
-        setConnectedClientName(client?.name ?? clientId);
-        setIsSessionActive(true);
-        setMetrics(service.getLatencyMetrics());
-      }
-    },
-    [user?.role, service, clients]
-  );
+  // Evaluator: navigate via REST
+  const startSession = useCallback(async () => {
+    if (!token) return;
+    const payload: NavigateSessionResponseDto = await AuthService.navigateSession(token, 'start', null);
+    applyPayload(payload);
+    setIsSessionActive(true);
+    setIsSessionPaused(false);
+    setMetrics(service.getLatencyMetrics());
+  }, [token, applyPayload, service]);
+
+  const nextImage = useCallback(async () => {
+    if (!token) return;
+    const payload: NavigateSessionResponseDto = await AuthService.navigateSession(token, 'next', sessionIdRef.current);
+    applyPayload(payload);
+    setMetrics(service.getLatencyMetrics());
+  }, [token, applyPayload, service]);
+
+  const resumeSession = useCallback(async () => {
+    if (!token) return;
+    const payload: NavigateSessionResponseDto = await AuthService.navigateSession(token, 'resume', sessionIdRef.current);
+    applyPayload(payload);
+    setIsSessionActive(true);
+    setIsSessionPaused(false);
+    setMetrics(service.getLatencyMetrics());
+  }, [token, applyPayload, service]);
 
   const endSession = useCallback(async () => {
-    await service.endSession();
-    setConnectedClientId(null);
-    setConnectedClientName(null);
+    if (!token) return;
+    await AuthService.navigateSession(token, 'end', sessionIdRef.current);
     setIsSessionActive(false);
+    setIsSessionPaused(false);
+    setSessionId(null);
+    sessionIdRef.current = null;
+    setCurrentImageId(null);
+    setCurrentImageUrl(null);
     setMetrics(service.getLatencyMetrics());
-  }, [service]);
-
-  const sendImageUpdate = useCallback(
-    async (imageIndex: number, imageUrl: string, signedUrl?: string) => {
-      await service.sendImageUpdate(imageIndex, imageUrl, signedUrl);
-      setMetrics(service.getLatencyMetrics());
-    },
-    [service]
-  );
+  }, [token, service]);
 
   const getMetrics = useCallback(() => service.getLatencyMetrics(), [service]);
 
+  // Patient-side: handle incoming session event (called from ClientStack)
+  const onSessionEvent = useCallback((payload: NavigateSessionResponseDto) => {
+    applyPayload(payload);
+    if (payload.action === 'start' || payload.action === 'resume') {
+      setIsSessionActive(true);
+      setIsSessionPaused(false);
+    } else if (payload.action === 'end') {
+      setIsSessionActive(false);
+    }
+  }, [applyPayload]);
+
+  // Evaluator presence
   useEffect(() => {
     if (user?.role !== 'evaluator') return;
-    refreshClients();
-    const interval = setInterval(refreshClients, 5000);
-    return () => clearInterval(interval);
-  }, [user?.role, refreshClients]);
-
-  useEffect(() => {
-    const onEnd = () => {
-      setIsSessionActive(false);
+    service.onClientConnected((clientId) => {
+      setIsClientConnected(true);
+      setConnectedClientId(clientId ?? null);
+    });
+    service.onClientDisconnected(() => {
+      setIsClientConnected(false);
       setConnectedClientId(null);
-      setConnectedClientName(null);
-      setMetrics(service.getLatencyMetrics());
-    };
-    service.onSessionEnd(onEnd);
-    return () => {
-      service.onSessionEnd(() => {});
-    };
+    });
+  }, [user?.role, service]);
+
+  // SESSION_PAUSED
+  useEffect(() => {
+    service.onSessionPaused(() => {
+      setIsSessionPaused(true);
+      setIsSessionActive(false);
+    });
   }, [service]);
 
-  // Poll metrics while session is active so performance tab updates (e.g. WebRTC acks)
+  // Auto-resume when evaluator socket reconnects and a session was in progress
+  useEffect(() => {
+    if (user?.role !== 'evaluator') return;
+    service.onReconnected(() => {
+      if (!sessionIdRef.current) return;
+      resumeSession().catch(() => {});
+    });
+  }, [user?.role, service, resumeSession]);
+
+  // Poll metrics during active session
   useEffect(() => {
     if (!isSessionActive) return;
-    const interval = setInterval(() => {
-      setMetrics({ ...service.getLatencyMetrics() });
-    }, 1000);
+    const interval = setInterval(() => setMetrics({ ...service.getLatencyMetrics() }), 1000);
     return () => clearInterval(interval);
   }, [isSessionActive, service]);
 
   const value: SessionContextValue = {
-    currentImageIndex,
+    sessionId,
+    currentImageId,
     currentImageUrl,
-    connectedClientId,
-    connectedClientName,
-    clients,
-    metrics,
+    uploadSignedUrl,
+    audioKey,
+    imageDetails,
+    totalImages,
+    processedImages,
     isSessionActive,
-    setCurrentImageIndex,
-    setCurrentImageUrl,
-    refreshClients,
+    isSessionPaused,
+    isClientConnected,
+    connectedClientId,
+    metrics,
     startSession,
+    nextImage,
+    resumeSession,
     endSession,
-    sendImageUpdate,
     getMetrics,
+    onSessionEvent,
   };
 
-  return (
-    <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
-  );
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
 export function useSession(): SessionContextValue {

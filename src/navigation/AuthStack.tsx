@@ -1,32 +1,22 @@
-/**
- * Auth flow: role selection -> evaluator or client login
- */
-
 import React from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import {
-  LoginScreen,
-  EvaluatorLoginScreen,
-  ClientLoginScreen,
-} from '../screens/auth/LoginScreen';
+import { LoginScreen, EvaluatorLoginScreen, PatientLoginScreen } from '../screens/auth/LoginScreen';
 import type { UserRole } from '../types/realtime.types';
 
 export type AuthStackParamList = {
   Login: undefined;
   EvaluatorLogin: undefined;
-  ClientLogin: undefined;
+  PatientLogin: undefined;
 };
 
 const Stack = createNativeStackNavigator<AuthStackParamList>();
 
 export function AuthStack() {
   return (
-    <Stack.Navigator
-      screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#0f0f14' } }}
-    >
+    <Stack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#0f0f14' } }}>
       <Stack.Screen name="Login" component={LoginScreenWrapper} />
       <Stack.Screen name="EvaluatorLogin" component={EvaluatorLoginWrapper} />
-      <Stack.Screen name="ClientLogin" component={ClientLoginWrapper} />
+      <Stack.Screen name="PatientLogin" component={PatientLoginWrapper} />
     </Stack.Navigator>
   );
 }
@@ -36,7 +26,7 @@ function LoginScreenWrapper({ navigation }: any) {
     <LoginScreen
       onSelectRole={(role: UserRole) => {
         if (role === 'evaluator') navigation.navigate('EvaluatorLogin');
-        else navigation.navigate('ClientLogin');
+        else navigation.navigate('PatientLogin');
       }}
     />
   );
@@ -51,9 +41,9 @@ function EvaluatorLoginWrapper({ navigation }: any) {
   );
 }
 
-function ClientLoginWrapper({ navigation }: any) {
+function PatientLoginWrapper({ navigation }: any) {
   return (
-    <ClientLoginScreen
+    <PatientLoginScreen
       onBack={() => navigation.goBack()}
       onSuccess={() => navigation.reset({ index: 0, routes: [{ name: 'Login' }] })}
     />

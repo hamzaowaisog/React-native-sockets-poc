@@ -1,40 +1,36 @@
-/**
- * Root navigator: Auth stack vs Main (Evaluator/Client) stacks
- */
-
 import React, { useEffect, useState } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useAuth } from '../context';
 import { useRealtime } from '../context';
 import { AuthStack } from './AuthStack';
 import { EvaluatorStack } from './EvaluatorStack';
 import { ClientStack } from './ClientStack';
 
-const Stack = createNativeStackNavigator();
-
 export function RootNavigator() {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const { service } = useRealtime();
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    if (!user) {
+    if (!user || !token) {
       setConnected(false);
       service.disconnect();
       return;
     }
+
     let mounted = true;
-    service.connect(user.id, user.role).then(() => {
+    service.connect(token, user.role).then(() => {
       if (mounted) setConnected(true);
-    }).catch(() => {
+    }).catch((err) => {
+      console.warn('[RootNavigator] socket connect failed:', err?.message);
       if (mounted) setConnected(false);
     });
+
     return () => {
       mounted = false;
       service.disconnect();
     };
-  }, [user?.id, user?.role, service]);
+  }, [user?.id, token, service]);
 
   if (!user) {
     return (
@@ -52,9 +48,10 @@ export function RootNavigator() {
     );
   }
 
+  // patient role
   return (
     <NavigationContainer>
-      <ClientStack connected={connected} />
+      <ClientStack />
     </NavigationContainer>
   );
 }

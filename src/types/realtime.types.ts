@@ -1,10 +1,4 @@
-/**
- * Real-time sync types and RealtimeService interface
- */
-
-export type UserRole = 'evaluator' | 'client';
-
-export type RealtimePackage = 'mqtt' | 'webrtc' | 'socketio';
+export type UserRole = 'evaluator' | 'patient';
 
 export interface LatencyMetrics {
   lastLatencyMs: number;
@@ -17,22 +11,26 @@ export interface LatencyMetrics {
   successfulMessages: number;
 }
 
-export interface RealtimeService {
-  connect(userId: string, role: UserRole): Promise<void>;
-  disconnect(): Promise<void>;
-
-  // Evaluator methods
-  startSession(clientId: string): Promise<void>;
-  sendImageUpdate(imageIndex: number, imageUrl: string, signedUrl?: string): Promise<void>;
-  endSession(): Promise<void>;
-
-  // Client methods
-  onImageUpdate(callback: (imageIndex: number, imageUrl: string, signedUrl?: string) => void): void;
-  onSessionStart(callback: (evaluatorName: string, evaluatorId?: string, sessionId?: string) => void): void;
-  onSessionEnd(callback: () => void): void;
-
-  // Performance tracking
-  getLatencyMetrics(): LatencyMetrics;
+export interface NavigateSessionResponseDto {
+  action: string;
+  sessionStatus: string;
+  postSessionStatus: string | null;
+  sessionUuid: string;
+  currentImageId: number | null;
+  uploadSignedUrl: string | null;
+  audioKey: string | null;
+  totalImages: number;
+  processedImages: number;
+  message: string;
+  imageDetails: {
+    id: number;
+    description: string;
+    ageGroup: { id: number; code: string; name: string } | null;
+    gender: { id: number; code: string; name: string } | null;
+    race: { id: number; code: string; name: string } | null;
+  } | null;
+  // Local server extension: pre-resolved image URL
+  imageUrl?: string | null;
 }
 
 export interface SessionInfo {
@@ -45,6 +43,5 @@ export interface SessionInfo {
 export interface ImageItem {
   id: number;
   url: string;
-  /** Signed URL for later storage/upload (e.g. S3 presigned); sent over P2P with image */
   signedUrl?: string;
 }

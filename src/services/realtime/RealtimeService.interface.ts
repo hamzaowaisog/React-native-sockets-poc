@@ -1,24 +1,31 @@
-/**
- * RealtimeService interface - shared contract for MQTT, WebRTC, Socket.io
- */
-
+import type { LatencyMetrics, NavigateSessionResponseDto } from '../../types/realtime.types';
 import type { UserRole } from '../../types/realtime.types';
-import type { LatencyMetrics } from '../../types/realtime.types';
 
 export type { LatencyMetrics };
+
 export interface IRealtimeService {
-  connect(userId: string, role: UserRole): Promise<void>;
+  connect(token: string, role: UserRole): Promise<void>;
   disconnect(): Promise<void>;
 
-  startSession(clientId: string): Promise<void>;
-  sendImageUpdate(imageIndex: number, imageUrl: string, signedUrl?: string): Promise<void>;
-  endSession(): Promise<void>;
-
-  onImageUpdate(callback: (imageIndex: number, imageUrl: string, signedUrl?: string) => void): void;
-  onSessionStart(callback: (evaluatorName: string, evaluatorId?: string, sessionId?: string) => void): void;
+  // Patient listeners
+  onSessionStart(callback: (payload: NavigateSessionResponseDto) => void): void;
+  onSessionNext(callback: (payload: NavigateSessionResponseDto) => void): void;
+  onSessionResumed(callback: (payload: NavigateSessionResponseDto) => void): void;
   onSessionEnd(callback: () => void): void;
+  onSessionPaused(callback: () => void): void;
+
+  // Evaluator presence listeners
+  onClientConnected(callback: (clientId?: string) => void): void;
+  onClientDisconnected(callback: (clientId?: string) => void): void;
+
+  // Evaluator disconnect signal (fast-path for graceful background)
+  notifyEvaluatorBackgrounded(sessionId: string | null): void;
+
+  // Fires when socket auto-reconnects (evaluator uses this to resume session)
+  onReconnected(callback: () => void): void;
 
   getLatencyMetrics(): LatencyMetrics;
+  isConnected(): boolean;
 }
 
 export const createDefaultLatencyMetrics = (): LatencyMetrics => ({

@@ -19,16 +19,17 @@ interface ImageControllerProps {
   imageUrl: string | null;
   imageIndex: number;
   totalImages: number;
-  onPrev: () => void;
   onNext: () => void;
+  onPrev?: () => void;
+  loading?: boolean;
 }
 
 export function ImageController({
   imageUrl,
   imageIndex,
   totalImages,
-  onPrev,
   onNext,
+  loading = false,
 }: ImageControllerProps) {
   return (
     <View style={styles.container}>
@@ -46,25 +47,15 @@ export function ImageController({
         )}
       </View>
       <View style={styles.controls}>
-        <TouchableOpacity
-          style={[styles.navButton, imageIndex <= 0 && styles.navButtonDisabled]}
-          onPress={onPrev}
-          disabled={imageIndex <= 0}
-        >
-          <Text style={styles.navButtonText}>← Previous</Text>
-        </TouchableOpacity>
         <Text style={styles.counter}>
           {imageIndex + 1} / {totalImages}
         </Text>
         <TouchableOpacity
-          style={[
-            styles.navButton,
-            imageIndex >= totalImages - 1 && styles.navButtonDisabled,
-          ]}
+          style={[styles.navButton, (loading || imageIndex >= totalImages - 1) && styles.navButtonDisabled]}
           onPress={onNext}
-          disabled={imageIndex >= totalImages - 1}
+          disabled={loading || imageIndex >= totalImages - 1}
         >
-          <Text style={styles.navButtonText}>Next →</Text>
+          <Text style={styles.navButtonText}>{loading ? 'Loading…' : 'Next →'}</Text>
         </TouchableOpacity>
       </View>
     </View>
